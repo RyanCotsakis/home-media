@@ -1,11 +1,6 @@
-from pydantic import BaseModel, EmailStr, Field
+from pydantic import BaseModel, Field
 
 from app.models import MediaType, RequestStatus
-
-class UserCreate(BaseModel):
-    email: EmailStr
-    name: str
-
 
 class TelegramUpdateIn(BaseModel):
     telegram_user_id: int

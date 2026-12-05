@@ -1,7 +1,12 @@
+import pytest
+
 from app.db import SessionLocal, engine
 from app.models import Base, MediaType
 from app.services.llm import AgentReply, MediaIntent
 from app.services.telegram import process_chat_message
+
+
+pytestmark = pytest.mark.usefixtures("fake_request_automation")
 
 
 class FakeTelegram:

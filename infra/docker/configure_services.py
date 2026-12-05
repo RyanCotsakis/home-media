@@ -9,12 +9,14 @@ it deliberately does not choose or create indexers for the operator.
 from __future__ import annotations
 
 import argparse
+from http.cookiejar import CookieJar
 import json
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import sys
 from typing import Any
 from urllib.error import HTTPError, URLError
-from urllib.request import Request, urlopen
+from urllib.parse import urlencode
+from urllib.request import HTTPCookieProcessor, Request, build_opener, urlopen
 import xml.etree.ElementTree as ET
 
 
@@ -67,6 +69,62 @@ def require(env: dict[str, str], name: str) -> str:
     if not value or value.startswith("replace-"):
         raise RuntimeError(f"{name} must be set in .env")
     return value
+
+
+def media_subdir(env: dict[str, str], name: str, default: str) -> PurePosixPath:
+    value = env.get(name) or default
+    path = PurePosixPath(value)
+    if path.is_absolute() or ".." in path.parts or str(path) != value or value == ".":
+        raise RuntimeError(f"{name} must be a relative folder under MEDIA_ROOT")
+    return path
+
+
+def configure_download_path(env: dict[str, str], path: str, apply: bool) -> str:
+    base = "http://127.0.0.1:8080"
+    opener = build_opener(HTTPCookieProcessor(CookieJar()))
+
+    def request(endpoint: str, fields: dict[str, str] | None = None) -> bytes:
+        data = urlencode(fields).encode() if fields is not None else None
+        try:
+            with opener.open(
+                Request(f"{base}/api/v2/{endpoint}", data=data, headers={"Referer": base}),
+                timeout=20,
+            ) as response:
+                return response.read()
+        except HTTPError as exc:
+            raise RuntimeError(f"qBittorrent {endpoint} failed with HTTP {exc.code}") from exc
+
+    if request("auth/login", {
+        "username": require(env, "QBITTORRENT_USERNAME"),
+        "password": require(env, "QBITTORRENT_PASSWORD"),
+    }).strip() != b"Ok.":
+        raise RuntimeError("qBittorrent rejected the Web UI credentials")
+
+    categories = json.loads(request("torrents/categories"))
+    download_root = PurePosixPath(path)
+    for category in ("movies", "tv"):
+        save_path = categories.get(category, {}).get("savePath")
+        if save_path:
+            category_path = PurePosixPath(save_path)
+            if ".." in category_path.parts or (
+                category_path.is_absolute() and not category_path.is_relative_to(download_root)
+            ):
+                raise RuntimeError(f"Set the qBittorrent {category} category save path under {path}")
+
+    preferences = json.loads(request("app/preferences"))
+    desired = {"save_path": path, "temp_path": f"{path}/incomplete"}
+    updates = {
+        name: value for name, value in desired.items()
+        if str(preferences.get(name, "")).rstrip("/") != value
+    }
+    if updates and apply:
+        request("app/setPreferences", {"json": json.dumps(updates)})
+        configured = json.loads(request("app/preferences"))
+        if any(str(configured.get(name, "")).rstrip("/") != value for name, value in updates.items()):
+            raise RuntimeError("qBittorrent did not save the configured download paths")
+    elif updates:
+        return f"configured download paths differ from {path}"
+    return path
 
 
 def set_field(resource: dict, name: str, value: Any) -> None:
@@ -168,7 +226,9 @@ def configure_download_client(service: str, env: dict[str, str], api: Api, apply
 def check_root_and_profile(
     service: str, env: dict[str, str], api: Api, apply: bool
 ) -> tuple[str, str]:
-    root = require(env, f"{service.upper()}_ROOT_FOLDER")
+    library_subdir = media_subdir(env, "LIBRARY_SUBDIR", "library")
+    media_type = "movies" if service == "radarr" else "tv"
+    root = f"/data/{library_subdir}/{media_type}"
     roots = api.get("rootfolder")
     root_result = "configured" if any(item.get("path") == root for item in roots) else "missing"
     if root_result == "missing" and apply:
@@ -284,6 +344,10 @@ def main() -> int:
     args = parser.parse_args()
     env = load_env(args.env_file)
 
+    download_subdir = media_subdir(env, "DOWNLOADS_SUBDIR", "downloads")
+    library_subdir = media_subdir(env, "LIBRARY_SUBDIR", "library")
+    if download_subdir.is_relative_to(library_subdir) or library_subdir.is_relative_to(download_subdir):
+        raise RuntimeError("DOWNLOADS_SUBDIR and LIBRARY_SUBDIR must be separate directories")
     config_root = Path(require(env, "CONFIG_ROOT"))
     prowlarr_key = ET.parse(config_root / "prowlarr" / "config.xml").getroot().findtext("ApiKey")
     if not prowlarr_key:
@@ -301,6 +365,9 @@ def main() -> int:
         raise RuntimeError("TORRENT_MINIMUM_SEEDERS must be an integer") from exc
     if minimum_seeders < 1:
         raise RuntimeError("TORRENT_MINIMUM_SEEDERS must be at least 1")
+    actions["qBittorrent download directory"] = configure_download_path(
+        env, f"/data/{download_subdir}", args.apply
+    )
     actions["Prowlarr torrent minimum seeders"] = configure_prowlarr_minimum_seeders(
         prowlarr, minimum_seeders, args.apply
     )

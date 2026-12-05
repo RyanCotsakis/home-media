@@ -117,7 +117,6 @@ def test_gemini_provider_can_disable_google_search(monkeypatch) -> None:
 
 
 def test_get_intent_provider_falls_back_without_gemini_key(monkeypatch) -> None:
-    monkeypatch.setattr("app.services.llm.settings.llm_provider", "gemini")
     monkeypatch.setattr("app.services.llm.settings.gemini_api_key", None)
 
     assert isinstance(get_intent_provider(), RuleBasedIntentProvider)

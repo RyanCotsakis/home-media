@@ -1,6 +1,8 @@
 [CmdletBinding()]
 param(
-    [string]$DistroName = "Ubuntu-26.04"
+    [string]$DistroName = "Ubuntu-26.04",
+    [Parameter(Mandatory = $true)]
+    [string]$LinuxRepoPath
 )
 
 $ErrorActionPreference = "Stop"
@@ -12,7 +14,7 @@ if (-not (Test-Path -LiteralPath $launcher)) {
 $powershell = Join-Path $PSHOME "powershell.exe"
 $dockerDesktop = Join-Path $env:ProgramFiles "Docker\Docker\Docker Desktop.exe"
 $icon = if (Test-Path -LiteralPath $dockerDesktop) { "$dockerDesktop,0" } else { "$powershell,0" }
-$arguments = '-NoProfile -ExecutionPolicy Bypass -File "{0}" -DistroName "{1}" -OpenJellyfin' -f $launcher, $DistroName
+$arguments = '-NoProfile -ExecutionPolicy Bypass -File "{0}" -DistroName "{1}" -LinuxRepoPath "{2}" -OpenJellyfin' -f $launcher, $DistroName, $LinuxRepoPath
 $shell = New-Object -ComObject WScript.Shell
 
 $destinations = @(

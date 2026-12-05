@@ -3,20 +3,13 @@ from datetime import UTC, datetime
 from enum import StrEnum
 from uuid import uuid4
 
-from sqlalchemy import BigInteger, DateTime, Enum, Integer, String, Text, UniqueConstraint
+from sqlalchemy import BigInteger, DateTime, Enum, Integer, String, Text
 from sqlalchemy.orm import Mapped
 from sqlalchemy.orm import mapped_column
 
 # class to inherit that makes a class a SQLAlchemy model
 class Base(DeclarativeBase):
     pass
-
-class User(Base):
-    __tablename__ = "users"
-    id: Mapped[int] = mapped_column(primary_key=True)
-    email: Mapped[str] = mapped_column(String, unique=True)
-    name: Mapped[str] = mapped_column(String)
-
 
 class MediaType(StrEnum):
     MOVIE = "movie"
@@ -57,17 +50,25 @@ class MediaRequest(Base):
     )
 
 
-class RequestNotification(Base):
-    """One idempotent Telegram notification for a request lifecycle stage."""
+class PendingNotification(Base):
+    """Delivery work committed alongside the corresponding request transition."""
 
-    __tablename__ = "request_notifications"
-    __table_args__ = (UniqueConstraint("request_id", "stage"),)
+    __tablename__ = "pending_notifications"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    request_id: Mapped[str] = mapped_column(String(36), index=True)
+    request_id: Mapped[str] = mapped_column(String(36))
     stage: Mapped[str] = mapped_column(String(32))
-    notified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(UTC))
+    resolution: Mapped[str | None] = mapped_column(String(16))
+    size_bytes: Mapped[int | None] = mapped_column(BigInteger)
+    available_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(UTC))
+
+
+class TelegramPollState(Base):
+    __tablename__ = "telegram_poll_state"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    next_offset: Mapped[int] = mapped_column(BigInteger)
+    updated_at: Mapped[datetime] = mapped_column(DateTime)
 
 
 class MediaDeletion(Base):

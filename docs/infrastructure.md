@@ -7,9 +7,9 @@ NordVPN Meshnet; household iPhones also join Meshnet and use the server's
 Meshnet hostname in the Jellyfin iOS app. There is no router port-forward.
 
 ```text
-Telegram (long polling) -> worker/API -> Postgres + Redis
-                                  |          |
-                                  v          v
+Telegram (long polling) -> worker/API -> SQLite
+                                  |
+                                  v
                          Radarr / Sonarr <- Prowlarr
                                   |
                  qBittorrent (host VPN route by default)
@@ -24,25 +24,24 @@ administrator. It may use Gemini Google Search grounding for current media infor
 may propose a title, but application code alone resolves that proposal and
 creates a pending request. It has no credentials or direct path to automation,
 download, or infrastructure services. A bounded Telegram transcript is stored
-in Postgres per chat for follow-up questions.
+in SQLite per chat for follow-up questions.
 
 ## Service boundaries
 
 | Service | Responsibility | Network exposure |
 | --- | --- | --- |
 | API and worker | authorization, request state, tool validation, notifications | internal Docker networks only |
-| Postgres / Redis | durable state / queued work | internal only |
+| SQLite | request state, chat history, and pending notifications | shared local file |
 | Prowlarr | indexer configuration for automation services | loopback-only management port |
 | Radarr / Sonarr | movie/TV lookup, monitored request, import, webhook | loopback-only management port |
 | qBittorrent | download client using the host VPN route by default | loopback-only management port |
 | Gluetun (optional) | dedicated fail-closed downloader VPN | qBittorrent UI loopback-only through Gluetun |
 | Jellyfin | library scan and iPhone playback | port 8096; firewall admits Meshnet only |
 
-The `app` and `media` Docker networks are ordinary Docker bridge networks so
-the worker can reach Telegram/Gemini and media services can reach their allowed
-upstream services. Exposure is controlled by published ports: Docker publishes
-no database, Redis, or downloader port. Management ports bind to `127.0.0.1`
-and are accessed only from the server or via an SSH tunnel over Meshnet.
+The `media` bridge allows container-to-container traffic and outbound access.
+Management ports bind to `127.0.0.1` for local access and SSH tunnels.
+The API and worker share one local SQLite file and the deployment runs one
+Telegram worker per bot.
 
 ## Request lifecycle
 
@@ -65,27 +64,15 @@ bytes). A deletion request is a separate owner-bound record and callback; the
 LLM can propose the title/type but cannot call an Arr delete endpoint. Only an
 explicit **Delete files** callback invokes Radarr/Sonarr with file removal.
 
-`failed` records a safe error message rather than retrying unknown acquisition
-actions. The first code milestone uses a mock automation adapter so this whole
-state machine is testable without live indexers or credentials.
-
-Telegram identifiers are signed 64-bit values. Database migrations must retain
-`BIGINT` types for requester and chat identifiers; using PostgreSQL `INTEGER`
-will reject many valid Telegram accounts and chats.
-
 ## Data, secrets, and backups
 
-- Mount `${MEDIA_ROOT}` consistently into Radarr, Sonarr, qBittorrent, and
-  Jellyfin. Downloads use `/data/downloads`; final media uses `/data/library`.
-  Matching paths prevent slow copies and broken imports.
-- Mount `${CONFIG_ROOT}` for each media service. Back up it plus the Postgres
-  database; media files need a separate storage/retention strategy.
-- Copy `infra/docker/.env.example` to `.env`, use long random secrets, and keep
-  it out of Git. Never put Telegram, Gemini, NordVPN, indexer, or tracker
-  credentials in Compose or documentation.
-- Back up Postgres with `docker compose exec -T postgres pg_dump -U
-  "$POSTGRES_USER" "$POSTGRES_DB"`, encrypt it, and test restoring it to an
-  isolated machine. Restore service config and database together.
+- Set absolute `CONFIG_ROOT`, `APP_STATE_ROOT`, and `MEDIA_ROOT` in `.env`.
+  Create the host directories before starting Compose. Both media subfolders
+  belong on the same filesystem for hard-link imports.
+- Copy `infra/docker/.env.example` to `.env`, use a long random webhook token,
+  and keep credentials out of Git.
+- Stop the API and worker before copying `APP_STATE_ROOT` for a cold backup.
+  Back up `CONFIG_ROOT` and media according to your retention needs.
 
 ## Ubuntu production runbook
 
@@ -94,22 +81,24 @@ will reject many valid Telegram accounts and chats.
 2. Install and log into NordVPN on the host, enable Meshnet, authorize the two
    iPhones, and record the server Meshnet hostname. NordVPN on the host is for
    remote access; Gluetun is separately responsible for downloader egress.
-3. Create `infra/docker/.env` from the example. Set real service tokens and
-   initially leave `AUTOMATION_PROVIDER=mock` until Radarr/Sonarr configuration
-   is complete.
+3. Create `infra/docker/.env` from the example. Set the storage paths, Telegram
+   token and allowlist, and webhook token.
 4. Start the complete production stack with `docker compose --env-file .env
    --profile media up -d --build` from `infra/docker`. Use `docker compose ps`
    and API `/healthz`/`/readyz` through an internal diagnostic command to verify
-   health. The development override exposes the API only on loopback and does
-   not start media services.
+   health. The development override publishes the API on loopback.
 5. Use an SSH tunnel over Meshnet for each service's first-run setup, place the
    three Arr API keys and qBittorrent credentials in `.env`, then run
    `python3 configure_services.py --apply` from `infra/docker`. This configures
-   the shared `/data` roots, Prowlarr applications, qBittorrent clients, and
-   native Arr import webhooks with `X-Automation-Token`. It is idempotent and
+   the shared `/data` roots, qBittorrent save paths, Prowlarr applications,
+   download clients, and native Arr webhooks with `X-Automation-Token`. It is idempotent and
    safe to re-run after a credential or connection change. Add only indexers
    and download sources you are authorized to use; the setup tool deliberately
    does not select them.
+
+6. Create individual Jellyfin accounts and libraries rooted at `/media`. Add
+   the Meshnet hostname and port 8096 to each iPhone's Jellyfin app. Set
+   `JELLYFIN_API_KEY` for library counts and immediate refreshes after imports.
 
 ### Compact movie and TV downloads
 
@@ -131,29 +120,6 @@ release with fewer seeders is rejected, allowing a well-seeded 1080p or SD
 fallback to be selected. Lower it temporarily only when an older or rare title
 has no acceptable result, then re-run the configurator.
 
-### Chat read-only database role
-
-Create a separate login for chatbot queries; do not reuse the application owner:
-
-```sql
-CREATE ROLE chat_reader LOGIN PASSWORD 'replace-me';
-GRANT CONNECT ON DATABASE home_media TO chat_reader;
-GRANT USAGE ON SCHEMA public TO chat_reader;
-GRANT SELECT ON TABLE media_requests, chat_messages TO chat_reader;
-ALTER ROLE chat_reader SET default_transaction_read_only = on;
-```
-
-Set `CHAT_READER_DATABASE_URL` to this role's connection string. Application
-code additionally validates a single SELECT, applies requester/chat scoping,
-enforces a timeout and row limit, and redacts confirmation tokens before a
-result is given to Gemini.
-
-Set `JELLYFIN_API_KEY` only if the chatbot should report the library item
-count and the import worker should trigger library refreshes; it is kept
-server-side and never sent to Gemini.
-6. Create individual Jellyfin accounts and libraries rooted at `/media`. Add
-   the Meshnet hostname and port 8096 to each iPhone's Jellyfin app.
-
 ### Firewall and monitoring
 
 Allow SSH and Jellyfin only on the NordVPN Meshnet interface; do not open port
@@ -162,8 +128,8 @@ UFW rules, so enforce this in the `DOCKER-USER` chain or with a host firewall
 rule evaluated before Docker forwarding. Test from a non-Meshnet network.
 
 Monitor `docker compose ps`, container restart counts, disk capacity/inodes,
-Gluetun health/logs, Radarr/Sonarr import failures, Redis queue depth, and
-Postgres backups. Alert before library storage is full; a full filesystem can
+Gluetun health and logs if enabled, Radarr/Sonarr import failures,
+worker delivery errors, and SQLite backups. Alert before library storage is full; a full filesystem can
 corrupt imports and prevent notifications.
 
 ## Architecture decisions
@@ -171,9 +137,8 @@ corrupt imports and prevent notifications.
 - **Telegram long polling:** avoids a public inbound webhook endpoint and fits
   a small household bot.
 - **Jellyfin:** self-hosted, Docker-friendly streaming with iPhone clients.
-- **Pluggable LLM:** Gemini is the first provider, while a local model later
-  implements the same intent/message contract; automation permissions stay
-  unchanged.
+- **Gemini:** handles conversational requests while the app owns confirmations
+  and automation credentials.
 - **Meshnet, not public exposure:** encrypted peer connectivity replaces router
   port forwarding; device authorization remains explicit in NordVPN.
 - **Host VPN by default:** qBittorrent uses the server's normal outbound route,

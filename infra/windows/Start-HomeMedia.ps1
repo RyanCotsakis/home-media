@@ -1,6 +1,8 @@
 [CmdletBinding()]
 param(
     [string]$DistroName = "Ubuntu-26.04",
+    [Parameter(Mandatory = $true)]
+    [string]$LinuxRepoPath,
     [int]$EngineTimeoutSeconds = 240,
     [switch]$OpenJellyfin
 )
@@ -9,7 +11,7 @@ $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"
 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 
-$LinuxLauncher = "/home/ryan/home_cotsakis/infra/docker/ensure-stack.sh"
+$LinuxLauncher = $LinuxRepoPath.TrimEnd('/') + "/infra/docker/ensure-stack.sh"
 $LogDirectory = Join-Path $env:LOCALAPPDATA "HomeMedia"
 $LogFile = Join-Path $LogDirectory "launcher.log"
 New-Item -ItemType Directory -Path $LogDirectory -Force | Out-Null

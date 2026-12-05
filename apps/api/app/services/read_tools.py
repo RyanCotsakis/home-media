@@ -4,9 +4,7 @@ from dataclasses import dataclass
 import re
 
 import httpx
-import sqlglot
-from sqlglot import exp
-from sqlalchemy import create_engine, select, text
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.config import settings
@@ -21,51 +19,6 @@ class ReadToolError(ValueError):
 class ToolResult:
     kind: str
     data: object
-
-
-def _scoped_sql(sql: str, *, requester_id: int, chat_id: int) -> str:
-    """Accept a deliberately small SELECT subset and add an unforgeable owner filter."""
-    if ";" in sql or len(sql) > 4000:
-        raise ReadToolError("Only one short SELECT statement is allowed.")
-    try:
-        expression = sqlglot.parse_one(sql, read="postgres")
-    except Exception as exc:
-        raise ReadToolError("That database query is invalid.") from exc
-    if expression.key != "select" or any(expression.find(kind) for kind in (exp.Insert, exp.Update, exp.Delete, exp.Create, exp.Copy)):
-        raise ReadToolError("Only SELECT queries are allowed.")
-    tables = {table.name.lower() for table in expression.find_all(sqlglot.exp.Table)}
-    if len(tables) != 1 or not tables <= {"media_requests", "chat_messages"}:
-        raise ReadToolError("Queries may use one approved household table only.")
-    allowed_functions = {"COUNT", "MIN", "MAX", "AVG", "SUM", "COALESCE", "LOWER", "UPPER"}
-    for function in expression.find_all(exp.Func):
-        if function.sql_name().upper() not in allowed_functions:
-            raise ReadToolError("That SQL function is not allowed.")
-    # The owner predicate is injected into the parsed tree, rather than appended
-    # to SQL text, so OR precedence cannot widen the selected household rows.
-    table = next(iter(tables))
-    column, value = ("requester_telegram_id", requester_id) if table == "media_requests" else ("chat_id", chat_id)
-    expression = expression.where(exp.EQ(this=exp.column(column), expression=exp.Literal.number(value)), append=True)
-    if expression.args.get("limit") is None:
-        expression = expression.limit(settings.chat_sql_row_limit)
-    return expression.sql(dialect="postgres")
-
-
-def run_database_query(sql: str, *, requester_id: int, chat_id: int) -> ToolResult:
-    if not settings.chat_reader_database_url:
-        raise ReadToolError("Database chat access has not been configured.")
-    scoped = _scoped_sql(sql, requester_id=requester_id, chat_id=chat_id)
-    engine = create_engine(settings.chat_reader_database_url)
-    try:
-        with engine.connect() as connection:
-            if connection.dialect.name == "postgresql":
-                connection.execute(text("SET LOCAL statement_timeout = :timeout"), {"timeout": settings.chat_sql_timeout_ms})
-            rows = connection.execute(text(scoped)).mappings().fetchmany(settings.chat_sql_row_limit)
-            # Avoid leaking confirmation tokens or unbounded transcript content to the provider.
-            data = [{key: ("[redacted]" if key == "confirmation_token" else str(value)[:500]) for key, value in row.items()} for row in rows]
-            connection.rollback()
-    finally:
-        engine.dispose()
-    return ToolResult("database", data)
 
 
 def request_status(db: Session, *, requester_id: int, query: str | None = None) -> ToolResult:

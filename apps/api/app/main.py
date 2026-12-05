@@ -8,7 +8,6 @@ from app.routes import router
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    # Alembic migrations will replace this bootstrap before the first production upgrade.
     Base.metadata.create_all(bind=engine)
     yield
 

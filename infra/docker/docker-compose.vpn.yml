@@ -1,6 +1,12 @@
 # Opt-in override: qBittorrent shares Gluetun's network namespace and fails
 # closed when its dedicated VPN tunnel is unavailable.
 services:
+  gluetun:
+    environment:
+      FIREWALL_INPUT_PORTS: "8080"
+    networks:
+      media:
+        aliases: [qbittorrent]
   qbittorrent:
     network_mode: service:gluetun
     networks: !reset []

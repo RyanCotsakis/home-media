@@ -15,9 +15,9 @@ NordVPN Meshnet, not public router port-forwarding.
 Telegram (long polling)
           │
           ▼
-       worker ───── API ───── Postgres
+       worker ───── API
           │          │
-          │          └─────── Redis job queue
+          ├──────────┴────── SQLite (state and notifications)
           │
           └──── Radarr / Sonarr ◄──── Prowlarr
                          │
@@ -36,8 +36,7 @@ tunnel over Meshnet.
 
 - Docker Engine with the Compose plugin.
 - A Telegram bot token and the numeric Telegram IDs allowed to use it.
-- Storage for configuration and media; this deployment uses
-  `/srv/home-media/config` and `/srv/media`.
+- Local storage for configuration, app state, downloads, and the library.
 - An indexer and media sources you are authorized to use.
 - Optional Gemini API key for conversational requests. Without it, `/movie`
   and `/tv` commands still work.
@@ -45,56 +44,66 @@ tunnel over Meshnet.
 
 ## First-time setup
 
-### 1. Create storage
+### 1. Choose where files go
 
-Use the same numeric owner as `PUID` and `PGID` in `.env`:
-
-```bash
-sudo install -d -o "$(id -u)" -g "$(id -g)" \
-  /srv/home-media/config \
-  /srv/media/downloads \
-  /srv/media/library/movies \
-  /srv/media/library/tv
-```
-
-Every downloading and importing container sees the host media root as `/data`.
-Jellyfin sees the completed library as `/media`.
-
-Radarr and Sonarr should use hard links when importing torrents. The download
-and library paths then show the same media under two names, but both names
-reference one inode and consume one set of disk blocks. This works because
-`/data/downloads` and `/data/library` are on the same filesystem and are
-mounted into each Arr container through the same `/data` bind mount.
-
-### 2. Configure secrets and paths
+Copy the environment template from the repository root:
 
 ```bash
-cd /home/ryan/home_cotsakis/infra/docker
+cd infra/docker
 cp .env.example .env
 chmod 600 .env
 ```
 
-Never commit `.env` or put credentials in comments. Generate separate long
-random values for `POSTGRES_PASSWORD`, `INTERNAL_API_TOKEN`, and
-`AUTOMATION_WEBHOOK_TOKEN`, for example with `openssl rand -hex 32`.
+Choose three absolute paths in `.env` before starting Docker Compose. For
+example, to put downloads on a disk mounted at `/mnt/media`:
+
+```dotenv
+CONFIG_ROOT=/srv/home-media/config
+APP_STATE_ROOT=/srv/home-media/state
+MEDIA_ROOT=/mnt/media
+DOWNLOADS_SUBDIR=incoming
+LIBRARY_SUBDIR=library
+```
+
+This saves downloads to `/mnt/media/incoming` and imported movies to
+`/mnt/media/library/movies`. Use distinct relative paths for the two subfolders.
+Keep downloads and the library on the same filesystem for hard-link imports.
+The app writes `home_media.db` under `APP_STATE_ROOT`, which should be on a
+local filesystem. Existing PostgreSQL request and chat history would need a
+separate migration into SQLite.
+
+Create the directories yourself using the paths you chose. This example
+assumes your login's UID and GID match `PUID` and `PGID` in `.env`:
+
+```bash
+sudo install -d -o "$(id -u)" -g "$(id -g)" \
+  /srv/home-media/config/{jellyfin,jellyfin-cache,prowlarr,radarr,sonarr,qbittorrent} \
+  /mnt/media/{incoming,library/movies,library/tv}
+sudo install -d -m 700 -o "$(id -u)" -g "$(id -g)" /srv/home-media/state
+```
+
+Compose requires the bind-mount directories to exist. Radarr and Sonarr see
+`MEDIA_ROOT` at `/data`, qBittorrent sees the chosen download folder at its
+matching `/data` path, and Jellyfin sees the library at `/media`. Docker
+manages images, container layers, and container logs in its own storage.
+
+### 2. Configure secrets and settings
+
+Generate a long random `AUTOMATION_WEBHOOK_TOKEN` with `openssl rand -hex 32`
+and keep `.env` out of Git.
 
 Required deployment values include:
 
 | Setting | Purpose |
 | --- | --- |
-| `POSTGRES_*`, `DATABASE_URL`, `REDIS_URL` | Application storage. The PostgreSQL URL must match the declared user, password, and database. |
 | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_ALLOWED_USER_IDS` | Bot credential and comma-separated numeric household allowlist. |
-| `CONFIG_ROOT`, `MEDIA_ROOT`, `PUID`, `PGID`, `TZ` | Host storage, ownership, and time zone. |
-| `RADARR_API_KEY`, `SONARR_API_KEY` | Server-owned Arr credentials used when `AUTOMATION_PROVIDER=arr`. |
+| `PUID`, `PGID`, `TZ` | Directory ownership and time zone. |
+| `RADARR_API_KEY`, `SONARR_API_KEY` | Arr credentials used by the bot and configurator. |
 | `QBITTORRENT_USERNAME`, `QBITTORRENT_PASSWORD` | Download-client connection and status checks. |
-| `RADARR_ROOT_FOLDER`, `SONARR_ROOT_FOLDER` | Keep the defaults under `/data/library`. |
 | `RADARR_QUALITY_PROFILE`, `SONARR_QUALITY_PROFILE` | Default `HD-720p`; 720p is preferred while non-remux 1080p and reputable SD qualities are fallbacks. |
 | `TORRENT_MINIMUM_SEEDERS` | Default `10`; rejects weak torrents so a well-seeded fallback can beat an under-seeded 720p release. |
-| `JELLYFIN_API_KEY` | Library status and an immediate library refresh after an Arr import. |
 
-`GEMINI_API_KEY` and the Gluetun/NordVPN settings are optional. Keep
-`AUTOMATION_PROVIDER=mock` until the media services have completed their
-first-run setup.
+`GEMINI_API_KEY`, `JELLYFIN_API_KEY`, and the Gluetun/NordVPN settings are optional.
 
 ### 3. Configure Telegram
 
@@ -119,7 +128,6 @@ first-run setup.
 ### 4. Start services
 
 ```bash
-cd /home/ryan/home_cotsakis/infra/docker
 docker compose --env-file .env --profile media up -d --build
 docker compose --env-file .env --profile media ps
 ```
@@ -140,24 +148,23 @@ it—for example, `ssh -L 8989:127.0.0.1:8989 user@host` for Sonarr.
 ### 5. Connect the media services
 
 1. Complete each first-run screen. In qBittorrent, use port 8080, create the
-   credentials stored in `.env`, and set its default save path to
-   `/data/downloads`.
+   credentials stored in `.env`, and leave the movie and TV category paths
+   blank or under `/data/<DOWNLOADS_SUBDIR>`.
 2. Copy the Arr API keys to `.env`. Ensure the named `HD-720p` quality profiles
    exist as described below.
 3. Run the idempotent service configurator:
 
    ```bash
-   cd /home/ryan/home_cotsakis/infra/docker
    python3 configure_services.py --apply
    ```
 
-   It creates or reconciles the root folders, Prowlarr application links,
-   qBittorrent clients and categories, and authenticated native Arr import
-   webhooks. It tests connections without printing credentials. Re-run it
-   after relevant `.env` changes.
+   It applies the chosen download folder to qBittorrent and sets the incomplete
+   path beneath it. It also configures library roots, Prowlarr links,
+   download clients, and authenticated Arr webhooks. Re-run it after changing
+   paths or credentials.
 4. In Prowlarr, add only authorized indexers. Verify they return the categories
    required by each application: movies (`2000`) and TV (`5000`).
-5. Set `AUTOMATION_PROVIDER=arr` and recreate the application services:
+5. Recreate the application services so they load the service credentials:
 
    ```bash
    docker compose --env-file .env --profile media up -d --build api worker
@@ -182,18 +189,20 @@ healthy-seeder threshold. Re-run the configurator after changing the value.
 
 ## Daily operation
 
+Run Compose commands from `infra/docker`.
+
 ### One-click Windows launcher
 
-Run the shortcut installer once from Windows PowerShell:
+Run the shortcut installer once from Windows PowerShell with the checkout path in WSL:
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File "\\wsl.localhost\Ubuntu-26.04\home\ryan\home_cotsakis\infra\windows\Install-HomeMediaShortcut.ps1"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "\\wsl.localhost\Ubuntu-26.04\home\ryan\Code\home-media\infra\windows\Install-HomeMediaShortcut.ps1" -LinuxRepoPath "/home/ryan/Code/home-media"
 ```
 
 This creates **Home Media Server** shortcuts on the Windows desktop and in the
 Start Menu. Pin the Start Menu entry to the taskbar once. Each launch starts
 Docker Desktop if necessary, waits for its engine and WSL integration,
-recreates bind-mounted media services to prevent stale WSL mounts, and checks
+recreates the containers to refresh their WSL mounts, and checks
 container health, persistent configuration, media paths, internal service
 ports, Jellyfin, and Telegram. Jellyfin opens only after every check succeeds.
 The launcher log is `%LOCALAPPDATA%\HomeMedia\launcher.log`.
@@ -201,7 +210,6 @@ The launcher log is `%LOCALAPPDATA%\HomeMedia\launcher.log`.
 - Restart the complete movie/TV stack:
 
   ```bash
-  cd /home/ryan/home_cotsakis/infra/docker
   docker compose --env-file .env --profile media restart
   ```
 
@@ -209,7 +217,6 @@ The launcher log is `%LOCALAPPDATA%\HomeMedia\launcher.log`.
   and recreate everything instead:
 
   ```bash
-  cd /home/ryan/home_cotsakis/infra/docker
   docker compose --env-file .env --profile media up -d --build --force-recreate --remove-orphans
   ```
 
@@ -241,8 +248,8 @@ The launcher log is `%LOCALAPPDATA%\HomeMedia\launcher.log`.
 An Arr grab webhook sends a one-time “download started” notification including
 the selected release's resolution and estimated total size when supplied. A
 completed-import webhook marks the request imported; the worker asks Jellyfin
-to refresh, sends the Telegram ready notification, and records delivery so
-retries do not notify twice.
+to refresh, sends the Telegram ready notification, and clears the pending
+notification after delivery.
 
 ## Optional downloader VPN
 
@@ -264,13 +271,13 @@ private route for management and playback.
 | --- | --- |
 | Bot does not answer | Verify the bot token and numeric allowlist, inspect `worker` logs, and ensure Telegram has no webhook configured. |
 | Worker times out only on `api.telegram.org` | Test the configured `TELEGRAM_API_IP`; the Compose worker pins that address while preserving normal TLS hostname verification. Update it if Telegram changes its reachable Bot API address. |
-| Confirmation succeeds but no download starts | Verify `AUTOMATION_PROVIDER=arr`, run the service configurator, then test Prowlarr's app and indexer connections. |
+| Confirmation succeeds but no download starts | Verify the Arr API keys, run the service configurator, then test Prowlarr's app and indexer connections. |
 | AI says it is temporarily unavailable | The message means the worker could not reach Gemini, not that Radarr/Sonarr are down. Verify host/Docker DNS and outbound networking, then test again; `/status`, `/downloads`, `/movie`, `/tv`, and `/delete` remain available without Gemini. |
 | TV confirmation fails | Inspect `api`, `worker`, and `sonarr` logs. The adapter sends Sonarr's canonical lookup record, including its required title, and posts configuration errors into the Telegram chat. |
 | Sonarr has no indexers | Add and sync an authorized Prowlarr indexer supporting TV categories. |
 | Arr webhook is unhealthy | Re-run `python3 configure_services.py --apply`; its connection tests verify the internal API URL and authentication header. |
 | Jellyfin refresh logs `rejected its API key` | Create a fresh key in Jellyfin's dashboard, update `JELLYFIN_API_KEY`, and recreate `worker`. The stale key does not block ready notifications. |
-| Download completed but media is absent | Inspect the Arr import history, then `/srv/media/downloads` and the appropriate `/srv/media/library` directory. |
+| Download completed but media is absent | Inspect the Arr import history, then the configured download and library directories. |
 | Download and library both appear to use space | Compare inode/link counts with `stat`; correctly imported files have the same inode and a link count of at least 2, so the apparent copies do not consume duplicate blocks. |
 
 ## More documentation

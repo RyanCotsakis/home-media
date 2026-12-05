@@ -6,19 +6,28 @@ automation webhooks travel only on the internal Docker network.
 
 ### Local development
 
-Create an environment file with `DATABASE_URL` (SQLite is the safe default),
-then run `uv sync --group dev` and `uv run pytest`. Start the service with
-`uv run uvicorn app.main:app --reload`.
+From `apps/api`, with Python 3.14 and uv installed:
 
-The bot accepts ordinary conversational messages when `LLM_PROVIDER=gemini`
-and `GEMINI_API_KEY` is configured. Set `GEMINI_GOOGLE_SEARCH_ENABLED=true` only when
-the Gemini project has Google Search grounding quota for current
-recommendations and US streaming availability, keeps a bounded per-chat
-transcript in the database, and still requires a Telegram confirmation before
-any automation request is submitted. Without a Gemini key, `/movie Title` and
-`/tv Title` remain the safe fallback commands.
+```bash
+mkdir -p .pytest_cache/tmp
+TMPDIR="$PWD/.pytest_cache/tmp" uv sync --locked --group dev --no-cache --no-python-downloads --no-install-project
+.venv/bin/python -B -m pytest
+```
 
-The initial safe request API is:
+Dependencies live in `.venv`. The suite creates a fresh SQLite database under
+`.pytest_cache` for each run and cleans up the test database on exit. The
+Docker build copies only the app and its package metadata.
+
+For a local API run, create `.state` and start
+`.venv/bin/python -m uvicorn app.main:app --reload`. The default database is
+`.state/home_media.db`. Set `DATABASE_URL` to use a different SQLite file.
+
+Set `GEMINI_API_KEY` for conversational requests. Enable
+`GEMINI_GOOGLE_SEARCH_ENABLED` when the project has Google Search grounding
+quota. Chat history is bounded and requests require Telegram confirmation.
+`/movie Title` and `/tv Title` work without Gemini.
+
+The request and webhook endpoints are:
 
 - `POST /v1/telegram/updates` with `/movie Title` or `/tv Title`; only IDs in
   `TELEGRAM_ALLOWED_USER_IDS` can create a pending request.
@@ -29,10 +38,8 @@ The initial safe request API is:
 - `POST /v1/automation/events/imported` remains the small explicit event
   contract for custom integrations.
 
-The `mock` automation provider provides a test seam before Arr credentials are
-introduced. Production uses `AUTOMATION_PROVIDER=arr`; run
-`infra/docker/configure_services.py --apply` after each service's first-run
-setup to create the owned connections and webhooks.
+Run `infra/docker/configure_services.py --apply` after each media service's
+first-run setup to configure download paths, connections, and webhooks.
 
 Natural-language status requests can read owner-scoped request stages and
 active qBittorrent progress, resolution, and size. `/status Title` and

@@ -1,13 +1,11 @@
 """Media automation boundary.
 
 Only this module may communicate with Radarr/Sonarr in a production adapter.
-The mock makes the request workflow runnable without download infrastructure.
 """
 
 from dataclasses import dataclass
 import time
 from typing import Protocol
-from uuid import uuid4
 
 import httpx
 
@@ -47,39 +45,6 @@ class AutomationClient(Protocol):
     def stop_downloads(self, automation_id: str, media_type: MediaType, *, title: str) -> list[str]: ...
     def stop_seeding(self, media_type: MediaType, *, title: str) -> list[str]: ...
     def delete_library_item(self, automation_id: str, media_type: MediaType, *, title: str) -> None: ...
-
-
-class MockAutomationClient:
-    """Deterministic stand-in until Radarr/Sonarr adapters are configured."""
-
-    def search_media(self, title: str, media_type: MediaType, year: int | None = None) -> list[MediaCandidate]:
-        normalized = " ".join(title.split())
-        if not normalized:
-            return []
-        return [MediaCandidate(f"mock:{media_type}:{normalized.lower()}", normalized.title(), media_type, year)]
-
-    def submit_request(
-        self,
-        media_id: str,
-        media_type: MediaType,
-        requester_id: int,
-        *,
-        title: str,
-        year: int | None = None,
-    ) -> str:
-        return f"mock-{uuid4()}"
-
-    def find_library_items(self, title: str, media_type: MediaType, year: int | None = None) -> list[LibraryItem]:
-        return []
-
-    def stop_downloads(self, automation_id: str, media_type: MediaType, *, title: str) -> list[str]:
-        return []
-
-    def stop_seeding(self, media_type: MediaType, *, title: str) -> list[str]:
-        return []
-
-    def delete_library_item(self, automation_id: str, media_type: MediaType, *, title: str) -> None:
-        raise ValueError("The mock library has no media to delete.")
 
 
 class ArrAutomationClient:
@@ -441,23 +406,19 @@ class ArrAutomationClient:
 
 def get_automation_client() -> AutomationClient:
     from app.config import settings
-    if settings.automation_provider == "arr":
-        keys = {
-            MediaType.MOVIE: settings.radarr_api_key,
-            MediaType.TV: settings.sonarr_api_key,
-        }
-        return ArrAutomationClient(
-            urls={MediaType.MOVIE: settings.radarr_url, MediaType.TV: settings.sonarr_url},
-            keys={kind: key or "" for kind, key in keys.items()},
-            root_folders={MediaType.MOVIE: settings.radarr_root_folder, MediaType.TV: settings.sonarr_root_folder},
-            quality_profile_names={
-                MediaType.MOVIE: settings.radarr_quality_profile,
-                MediaType.TV: settings.sonarr_quality_profile,
-            },
-            qbittorrent_url=settings.qbittorrent_url,
-            qbittorrent_username=settings.qbittorrent_username,
-            qbittorrent_password=settings.qbittorrent_password,
-        )
-    if settings.automation_provider != "mock":
-        raise ValueError(f"Unsupported automation provider: {settings.automation_provider}")
-    return MockAutomationClient()
+    keys = {
+        MediaType.MOVIE: settings.radarr_api_key,
+        MediaType.TV: settings.sonarr_api_key,
+    }
+    return ArrAutomationClient(
+        urls={MediaType.MOVIE: settings.radarr_url, MediaType.TV: settings.sonarr_url},
+        keys={kind: key or "" for kind, key in keys.items()},
+        root_folders={MediaType.MOVIE: settings.radarr_root_folder, MediaType.TV: settings.sonarr_root_folder},
+        quality_profile_names={
+            MediaType.MOVIE: settings.radarr_quality_profile,
+            MediaType.TV: settings.sonarr_quality_profile,
+        },
+        qbittorrent_url=settings.qbittorrent_url,
+        qbittorrent_username=settings.qbittorrent_username,
+        qbittorrent_password=settings.qbittorrent_password,
+    )

@@ -26,7 +26,6 @@ class MediaIntent:
 @dataclass(frozen=True)
 class ReadAction:
     kind: str
-    sql: str | None = None
     service: str | None = None
     query: str | None = None
 
@@ -139,12 +138,11 @@ class GeminiIntentProvider:
             if data.get("read_action") is not None:
                 action_data = data["read_action"]
                 if not isinstance(action_data, dict) or action_data.get("kind") not in {
-                    "database", "service", "requests", "downloads"
+                    "service", "requests", "downloads"
                 }:
                     raise ValueError("invalid read action")
                 action = ReadAction(
                     action_data["kind"],
-                    action_data.get("sql"),
                     action_data.get("service"),
                     action_data.get("query"),
                 )
@@ -198,7 +196,16 @@ class GeminiIntentProvider:
                 "stop_media_type": {"type": ["string", "null"], "enum": ["movie", "tv", None]},
                 "stop_year": {"type": ["integer", "null"]},
                 "stop_mode": {"type": ["string", "null"], "enum": ["download", "seeding", None]},
-                "read_action": {"type": ["object", "null"], "properties": {"kind": {"type": "string", "enum": ["database", "service", "requests", "downloads"]}, "sql": {"type": ["string", "null"]}, "service": {"type": ["string", "null"], "enum": ["radarr", "sonarr", "qbittorrent", "jellyfin", None]}, "query": {"type": ["string", "null"]}}, "required": ["kind", "sql", "service", "query"], "additionalProperties": False},
+                "read_action": {
+                    "type": ["object", "null"],
+                    "properties": {
+                        "kind": {"type": "string", "enum": ["service", "requests", "downloads"]},
+                        "service": {"type": ["string", "null"], "enum": ["radarr", "sonarr", "qbittorrent", "jellyfin", None]},
+                        "query": {"type": ["string", "null"]},
+                    },
+                    "required": ["kind", "service", "query"],
+                    "additionalProperties": False,
+                },
             },
             "required": ["message", "title", "media_type", "year", "delete_title", "delete_media_type", "delete_year", "stop_title", "stop_media_type", "stop_year", "stop_mode", "read_action"],
             "additionalProperties": False,
@@ -221,9 +228,9 @@ class GeminiIntentProvider:
             "follow-ups such as 'stop seeding' from the conversation history. If the title is still ambiguous, "
             "ask for it and leave all action fields null. Stop actions require a separate confirmation. "
             "For a request/download status question use read_action kind "
-            "requests with the title as query. For active downloads or progress use kind downloads. For other "
-            "database questions, return one SELECT on media_requests or chat_messages; for service health return "
-            "one named service. Choose at most one action. Set all unused action fields to null. Keep replies brief."
+            "requests with the title as query. For active downloads or progress use kind downloads. "
+            "For service health use kind service with one named service. Choose at most one action. "
+            "Set all unused action fields to null. Keep replies brief."
         )
 
     def reply_with_tool_result(self, message: str, history: list[tuple[str, str]], result: object) -> str:
@@ -233,6 +240,6 @@ class GeminiIntentProvider:
 
 
 def get_intent_provider() -> IntentProvider:
-    if settings.llm_provider == "gemini" and settings.gemini_api_key:
+    if settings.gemini_api_key:
         return GeminiIntentProvider(settings.gemini_api_key, settings.gemini_model)
     return RuleBasedIntentProvider()

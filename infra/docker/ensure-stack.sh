@@ -9,8 +9,7 @@ cd "$SCRIPT_DIR"
 
 readonly TIMEOUT_SECONDS="${HOME_MEDIA_STARTUP_TIMEOUT:-240}"
 readonly POLL_SECONDS=3
-readonly -a SERVICES=(postgres redis api worker jellyfin prowlarr radarr sonarr qbittorrent)
-readonly -a BIND_SERVICES=(jellyfin prowlarr radarr sonarr qbittorrent)
+readonly -a SERVICES=(api worker jellyfin prowlarr radarr sonarr qbittorrent)
 readonly -a COMPOSE=(docker compose --env-file .env -f docker-compose.yml --profile media)
 
 # Docker Desktop injects its CLI into this WSL path before the normal shell
@@ -29,23 +28,15 @@ fail() {
 }
 
 [[ -f .env ]] || fail "Missing $SCRIPT_DIR/.env"
-[[ -d /srv/home-media/config ]] || fail "Missing /srv/home-media/config"
-[[ -d /srv/media/library/movies ]] || fail "Missing /srv/media/library/movies"
-[[ -d /srv/media/library/tv ]] || fail "Missing /srv/media/library/tv"
-[[ -d /srv/media/downloads ]] || fail "Missing /srv/media/downloads"
 
 log "Validating Docker and Compose configuration"
 docker info >/dev/null 2>&1 || fail "Docker Engine is not reachable from WSL"
 "${COMPOSE[@]}" config --quiet
 
-log "Starting the complete stack"
-"${COMPOSE[@]}" up -d --remove-orphans
-
 # Docker Desktop bind mounts can become detached when its WSL integration is
-# restarted. Recreating only bind-mounted services re-establishes those mounts
-# without unnecessarily replacing Postgres, Redis, the API, or the worker.
-log "Refreshing host bind mounts"
-"${COMPOSE[@]}" up -d --force-recreate --no-deps "${BIND_SERVICES[@]}"
+# restarted. Recreate services to re-establish their host mounts.
+log "Starting the complete stack and refreshing host bind mounts"
+"${COMPOSE[@]}" up -d --force-recreate --remove-orphans
 
 deadline=$((SECONDS + TIMEOUT_SECONDS))
 while (( SECONDS < deadline )); do
@@ -83,9 +74,9 @@ log "Checking persistent configuration and media mounts"
     test -d /media/movies
     test -d /media/tv
 '
-"${COMPOSE[@]}" exec -T radarr sh -ec 'test -s /config/config.xml; test -d /data/library/movies; test -d /data/downloads'
-"${COMPOSE[@]}" exec -T sonarr sh -ec 'test -s /config/config.xml; test -d /data/library/tv; test -d /data/downloads'
-"${COMPOSE[@]}" exec -T qbittorrent sh -ec 'test -s /config/qBittorrent/qBittorrent.conf; test -d /data/downloads; test -d /data/library'
+"${COMPOSE[@]}" exec -T radarr sh -ec 'test -s /config/config.xml && test -d "/data/$LIBRARY_SUBDIR/movies" && test -d "/data/$DOWNLOADS_SUBDIR"'
+"${COMPOSE[@]}" exec -T sonarr sh -ec 'test -s /config/config.xml && test -d "/data/$LIBRARY_SUBDIR/tv" && test -d "/data/$DOWNLOADS_SUBDIR"'
+"${COMPOSE[@]}" exec -T qbittorrent sh -ec 'test -s /config/qBittorrent/qBittorrent.conf && test -d "/data/$DOWNLOADS_SUBDIR"'
 
 log "Checking internal service connectivity"
 "${COMPOSE[@]}" exec -T api python - <<'PY'
@@ -94,8 +85,6 @@ import time
 import urllib.request
 
 ports = (
-    ("postgres", 5432),
-    ("redis", 6379),
     ("jellyfin", 8096),
     ("prowlarr", 9696),
     ("radarr", 7878),
@@ -103,7 +92,7 @@ ports = (
     ("qbittorrent", 8080),
 )
 urls = (
-    "http://127.0.0.1:8000/healthz",
+    "http://127.0.0.1:8000/readyz",
     "http://jellyfin:8096/health",
 )
 deadline = time.monotonic() + 120

@@ -19,7 +19,6 @@ from app.services.read_tools import (
     ToolResult,
     active_downloads,
     request_status_with_downloads,
-    run_database_query,
     service_status,
 )
 
@@ -71,11 +70,6 @@ class TelegramClient:
 
 def allowed(telegram_user_id: int) -> bool:
     return telegram_user_id in settings.telegram_allowed_user_ids
-
-
-def parse_command(text: str) -> tuple[MediaType, str]:
-    intent = get_intent_provider().extract_media_intent(text)
-    return intent.media_type, intent.title
 
 
 def format_tool_result(result: ToolResult) -> str:
@@ -237,9 +231,7 @@ def process_chat_message(db: Session, client: TelegramClient, *, sender: int, ch
         if reply.intent is not None:
             raise RequestError("Please make one request at a time.")
         try:
-            if reply.read_action.kind == "database" and reply.read_action.sql:
-                result = run_database_query(reply.read_action.sql, requester_id=sender, chat_id=chat_id)
-            elif reply.read_action.kind == "service" and reply.read_action.service:
+            if reply.read_action.kind == "service" and reply.read_action.service:
                 result = service_status(reply.read_action.service)
             elif reply.read_action.kind == "requests":
                 result = request_status_with_downloads(

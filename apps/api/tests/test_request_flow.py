@@ -1,9 +1,18 @@
-from fastapi.testclient import TestClient
+from datetime import UTC, datetime
 
-from app.db import engine
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import select
+
+from app.db import SessionLocal, engine
 from app.main import app
-from app.models import Base
+from app.models import Base, MediaRequest, PendingNotification
 from app.routes import automation_id_from_arr_event, grab_details_from_arr_event
+from app.services.chat_history import load_history
+from app.worker import deliver_pending_notifications
+
+
+pytestmark = pytest.mark.usefixtures("fake_request_automation")
 
 
 def reset_database() -> None:
@@ -11,9 +20,8 @@ def reset_database() -> None:
     Base.metadata.create_all(bind=engine)
 
 
-def test_allowlisted_user_can_create_and_confirm_request(monkeypatch) -> None:
+def test_allowlisted_user_can_create_and_confirm_request() -> None:
     reset_database()
-    monkeypatch.setattr("app.routes.enqueue", lambda *_: None)
     with TestClient(app) as client:
         created = client.post(
             "/v1/telegram/updates",
@@ -56,9 +64,8 @@ def test_duplicate_pending_request_reuses_confirmation() -> None:
     assert second["confirmation_token"] == first["confirmation_token"]
 
 
-def test_mismatched_request_id_does_not_submit(monkeypatch) -> None:
+def test_mismatched_request_id_does_not_submit() -> None:
     reset_database()
-    monkeypatch.setattr("app.routes.enqueue", lambda *_: None)
     with TestClient(app) as client:
         created = client.post(
             "/v1/telegram/updates",
@@ -78,9 +85,8 @@ def test_mismatched_request_id_does_not_submit(monkeypatch) -> None:
     assert confirmed.json()["status"] == "submitted"
 
 
-def test_import_event_is_idempotent(monkeypatch) -> None:
+def test_import_event_is_idempotent_and_delivery_retries(monkeypatch) -> None:
     reset_database()
-    monkeypatch.setattr("app.routes.enqueue", lambda *_: None)
     with TestClient(app) as client:
         created = client.post(
             "/v1/telegram/updates",
@@ -90,10 +96,6 @@ def test_import_event_is_idempotent(monkeypatch) -> None:
             f"/v1/requests/{created['id']}/confirm",
             json={"telegram_user_id": 101, "confirmation_token": created["confirmation_token"]},
         )
-        # The mock adapter ID is not exposed by the user-facing API; seed an event
-        # against the database path through the confirmed request response in live adapters.
-        from app.db import SessionLocal
-        from app.models import MediaRequest
         with SessionLocal() as db:
             automation_id = db.get(MediaRequest, created["id"]).automation_id
         headers = {"X-Automation-Token": "test-webhook-token"}
@@ -103,10 +105,41 @@ def test_import_event_is_idempotent(monkeypatch) -> None:
     assert second.status_code == 200
     assert second.json()["status"] == "imported"
 
+    # Reconnect to the same file as a restarted worker would.
+    engine.dispose()
+    monkeypatch.setattr("app.worker.refresh_library", lambda: None)
 
-def test_native_arr_download_webhook_marks_tv_request_imported(monkeypatch) -> None:
+    class Telegram:
+        attempts = 0
+
+        def send_message(self, chat_id, message):
+            self.attempts += 1
+            assert chat_id == 555
+            assert message == "Arrival is ready to watch in Jellyfin."
+            if self.attempts == 1:
+                raise OSError("connection failed")
+
+    telegram = Telegram()
+    deliver_pending_notifications(telegram)
+    with SessionLocal() as db:
+        notification = db.scalars(select(PendingNotification)).one()
+        assert notification.request_id == created["id"]
+        assert db.get(MediaRequest, created["id"]).status == "imported"
+        assert load_history(db, 555) == []
+        notification.available_at = datetime.now(UTC)
+        db.commit()
+
+    deliver_pending_notifications(telegram)
+    deliver_pending_notifications(telegram)
+    assert telegram.attempts == 2
+    with SessionLocal() as db:
+        assert db.scalars(select(PendingNotification)).all() == []
+        assert db.get(MediaRequest, created["id"]).status == "notified"
+        assert load_history(db, 555) == [("assistant", "Arrival is ready to watch in Jellyfin.")]
+
+
+def test_native_arr_download_webhook_marks_tv_request_imported() -> None:
     reset_database()
-    monkeypatch.setattr("app.routes.enqueue", lambda *_: None)
     with TestClient(app) as client:
         created = client.post(
             "/v1/telegram/updates",
@@ -116,8 +149,6 @@ def test_native_arr_download_webhook_marks_tv_request_imported(monkeypatch) -> N
             f"/v1/requests/{created['id']}/confirm",
             json={"telegram_user_id": 101, "confirmation_token": created["confirmation_token"]},
         )
-        from app.db import SessionLocal
-        from app.models import MediaRequest
 
         with SessionLocal() as db:
             request = db.get(MediaRequest, created["id"])
@@ -133,10 +164,8 @@ def test_native_arr_download_webhook_marks_tv_request_imported(monkeypatch) -> N
     assert response.json()["request"]["status"] == "imported"
 
 
-def test_native_arr_grab_webhook_marks_request_downloading(monkeypatch) -> None:
+def test_native_arr_grab_webhook_marks_request_downloading() -> None:
     reset_database()
-    jobs = []
-    monkeypatch.setattr("app.routes.enqueue", lambda kind, payload: jobs.append((kind, payload)))
     with TestClient(app) as client:
         created = client.post(
             "/v1/telegram/updates",
@@ -146,8 +175,6 @@ def test_native_arr_grab_webhook_marks_request_downloading(monkeypatch) -> None:
             f"/v1/requests/{created['id']}/confirm",
             json={"telegram_user_id": 101, "confirmation_token": created["confirmation_token"]},
         )
-        from app.db import SessionLocal
-        from app.models import MediaRequest
 
         with SessionLocal() as db:
             request = db.get(MediaRequest, created["id"])
@@ -161,7 +188,9 @@ def test_native_arr_grab_webhook_marks_request_downloading(monkeypatch) -> None:
 
     assert response.status_code == 200
     assert response.json()["request"]["status"] == "downloading"
-    assert jobs[-1] == ("media_downloading", {"request_id": created["id"]})
+    with SessionLocal() as db:
+        notification = db.query(PendingNotification).one()
+        assert (notification.stage, notification.request_id) == ("downloading", created["id"])
 
 
 def test_native_arr_test_webhook_is_accepted() -> None:
@@ -176,9 +205,8 @@ def test_native_arr_test_webhook_is_accepted() -> None:
     assert response.json() == {"status": "ok", "event": "test"}
 
 
-def test_untracked_arr_download_webhook_is_ignored(monkeypatch) -> None:
+def test_untracked_arr_download_webhook_is_ignored() -> None:
     reset_database()
-    monkeypatch.setattr("app.routes.enqueue", lambda *_: None)
     with TestClient(app) as client:
         response = client.post(
             "/v1/automation/events/arr",
@@ -203,8 +231,4 @@ def test_arr_grab_details_include_resolution_and_size() -> None:
             "quality": "Bluray-1080p",
             "size": 12_345_678_901,
         }
-    }) == {
-        "release_title": "Band.of.Brothers.S01.1080p.BluRay.x265",
-        "resolution": "1080p",
-        "size_bytes": 12_345_678_901,
-    }
+    }) == ("1080p", 12_345_678_901)

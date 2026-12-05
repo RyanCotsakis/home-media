@@ -1,10 +1,10 @@
 import secrets
 
 import httpx
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
-from app.models import MediaRequest, MediaType, RequestNotification, RequestStatus
+from app.models import MediaRequest, MediaType, PendingNotification, RequestStatus
 from app.services.automation import AutomationClient
 from app.services.tools import MediaRequestTools
 
@@ -96,24 +96,44 @@ def confirm_request(
 
 
 def mark_imported(db: Session, *, automation_id: str) -> MediaRequest:
-    request = db.scalar(select(MediaRequest).where(MediaRequest.automation_id == automation_id))
-    if request is None:
-        raise RequestError("No request is associated with this automation event")
-    if request.status in {RequestStatus.SUBMITTED, RequestStatus.DOWNLOADING}:
-        request.status = RequestStatus.IMPORTED
-        db.commit()
-        db.refresh(request)
-    return request
+    return _record_automation_event(
+        db, automation_id, RequestStatus.IMPORTED,
+        (RequestStatus.SUBMITTED, RequestStatus.DOWNLOADING),
+    )
 
 
-def mark_downloading(db: Session, *, automation_id: str) -> tuple[MediaRequest, bool]:
-    request = db.scalar(select(MediaRequest).where(MediaRequest.automation_id == automation_id))
+def mark_downloading(
+    db: Session, *, automation_id: str, resolution: str | None, size_bytes: int | None
+) -> MediaRequest:
+    return _record_automation_event(
+        db, automation_id, RequestStatus.DOWNLOADING, (RequestStatus.SUBMITTED,),
+        resolution=resolution, size_bytes=size_bytes,
+    )
+
+
+def _record_automation_event(
+    db: Session,
+    automation_id: str,
+    stage: RequestStatus,
+    previous_stages: tuple[RequestStatus, ...],
+    *,
+    resolution: str | None = None,
+    size_bytes: int | None = None,
+) -> MediaRequest:
+    request = db.scalar(
+        update(MediaRequest)
+        .where(MediaRequest.automation_id == automation_id, MediaRequest.status.in_(previous_stages))
+        .values(status=stage)
+        .returning(MediaRequest)
+    )
     if request is None:
-        raise RequestError("No request is associated with this automation event")
-    if request.status is not RequestStatus.SUBMITTED:
-        return request, False
-    request.status = RequestStatus.DOWNLOADING
-    db.add(RequestNotification(request_id=request.id, stage="downloading"))
+        request = db.scalar(select(MediaRequest).where(MediaRequest.automation_id == automation_id))
+        if request is None:
+            raise RequestError("No request is associated with this automation event")
+        return request
+    db.add(PendingNotification(
+        request_id=request.id, stage=stage.value, resolution=resolution, size_bytes=size_bytes,
+    ))
     db.commit()
     db.refresh(request)
-    return request, True
+    return request

@@ -1,69 +1,59 @@
 name: home-media
 
+x-bind-options: &existing-directory
+  create_host_path: false
+
+x-app-state: &app-state
+  type: bind
+  source: ${APP_STATE_ROOT:?Set APP_STATE_ROOT in .env}
+  target: /state
+  bind: *existing-directory
+
+x-app-environment: &app-environment
+  DATABASE_URL: sqlite:////state/home_media.db
+  RADARR_ROOT_FOLDER: /data/${LIBRARY_SUBDIR:-library}/movies
+  SONARR_ROOT_FOLDER: /data/${LIBRARY_SUBDIR:-library}/tv
+
+x-media-volume: &media-volume
+  type: bind
+  source: ${MEDIA_ROOT:?Set MEDIA_ROOT in .env}
+  target: /data
+  bind: *existing-directory
+
 services:
-  postgres:
-    image: postgres:17
-    restart: unless-stopped
-    environment:
-      POSTGRES_USER: ${POSTGRES_USER}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
-      POSTGRES_DB: ${POSTGRES_DB}
-    volumes:
-      - postgres_data:/var/lib/postgresql/data
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
-    networks: [app]
-
-  redis:
-    image: redis:8-alpine
-    restart: unless-stopped
-    command: ["redis-server", "--appendonly", "yes"]
-    volumes:
-      - redis_data:/data
-    healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
-    networks: [app]
-
   api:
     build:
       context: ../../apps/api
     restart: unless-stopped
+    user: "${PUID}:${PGID}"
     env_file: .env
-    depends_on:
-      postgres:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
+    environment: *app-environment
+    volumes: [*app-state]
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/healthz')"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/readyz')"]
       interval: 15s
       timeout: 5s
       retries: 5
-    networks: [app, media]
+    networks: [media]
 
   worker:
     build:
       context: ../../apps/api
     command: ["python", "-m", "app.worker"]
     restart: unless-stopped
+    user: "${PUID}:${PGID}"
     env_file: .env
     # The local NordVPN/WSL route can intermittently black-hole Telegram's
     # currently advertised address. Keep a configurable, TLS-verified Bot API
     # address scoped to the worker rather than proxying or disabling TLS.
     extra_hosts:
       - "api.telegram.org:${TELEGRAM_API_IP:-149.154.167.220}"
+    environment: *app-environment
+    volumes: [*app-state]
     depends_on:
-      postgres:
+      api:
         condition: service_healthy
-      redis:
-        condition: service_healthy
-    networks: [app, media]
+    networks: [media]
 
   jellyfin:
     image: jellyfin/jellyfin:latest
@@ -74,8 +64,19 @@ services:
     ports:
       - "${JELLYFIN_BIND_ADDRESS}:8096:8096"
     volumes:
-      - ${CONFIG_ROOT}/jellyfin:/config
-      - ${MEDIA_ROOT}/library:/media:ro
+      - type: bind
+        source: ${CONFIG_ROOT:?Set CONFIG_ROOT in .env}/jellyfin
+        target: /config
+        bind: *existing-directory
+      - type: bind
+        source: ${CONFIG_ROOT:?Set CONFIG_ROOT in .env}/jellyfin-cache
+        target: /cache
+        bind: *existing-directory
+      - type: bind
+        source: ${MEDIA_ROOT:?Set MEDIA_ROOT in .env}/${LIBRARY_SUBDIR:-library}
+        target: /media
+        read_only: true
+        bind: *existing-directory
     networks: [media]
 
   prowlarr:
@@ -87,7 +88,10 @@ services:
       PGID: ${PGID}
       TZ: ${TZ}
     volumes:
-      - ${CONFIG_ROOT}/prowlarr:/config
+      - type: bind
+        source: ${CONFIG_ROOT:?Set CONFIG_ROOT in .env}/prowlarr
+        target: /config
+        bind: *existing-directory
     ports:
       - "127.0.0.1:9696:9696"
     networks: [media]
@@ -100,9 +104,14 @@ services:
       PUID: ${PUID}
       PGID: ${PGID}
       TZ: ${TZ}
+      LIBRARY_SUBDIR: ${LIBRARY_SUBDIR:-library}
+      DOWNLOADS_SUBDIR: ${DOWNLOADS_SUBDIR:-downloads}
     volumes:
-      - ${CONFIG_ROOT}/radarr:/config
-      - ${MEDIA_ROOT}:/data
+      - type: bind
+        source: ${CONFIG_ROOT:?Set CONFIG_ROOT in .env}/radarr
+        target: /config
+        bind: *existing-directory
+      - *media-volume
     ports:
       - "127.0.0.1:7878:7878"
     networks: [media]
@@ -115,9 +124,14 @@ services:
       PUID: ${PUID}
       PGID: ${PGID}
       TZ: ${TZ}
+      LIBRARY_SUBDIR: ${LIBRARY_SUBDIR:-library}
+      DOWNLOADS_SUBDIR: ${DOWNLOADS_SUBDIR:-downloads}
     volumes:
-      - ${CONFIG_ROOT}/sonarr:/config
-      - ${MEDIA_ROOT}:/data
+      - type: bind
+        source: ${CONFIG_ROOT:?Set CONFIG_ROOT in .env}/sonarr
+        target: /config
+        bind: *existing-directory
+      - *media-volume
     ports:
       - "127.0.0.1:8989:8989"
     networks: [media]
@@ -148,10 +162,17 @@ services:
       PUID: ${PUID}
       PGID: ${PGID}
       TZ: ${TZ}
+      DOWNLOADS_SUBDIR: ${DOWNLOADS_SUBDIR:-downloads}
       WEBUI_PORT: 8080
     volumes:
-      - ${CONFIG_ROOT}/qbittorrent:/config
-      - ${MEDIA_ROOT}:/data
+      - type: bind
+        source: ${CONFIG_ROOT:?Set CONFIG_ROOT in .env}/qbittorrent
+        target: /config
+        bind: *existing-directory
+      - type: bind
+        source: ${MEDIA_ROOT:?Set MEDIA_ROOT in .env}/${DOWNLOADS_SUBDIR:-downloads}
+        target: /data/${DOWNLOADS_SUBDIR:-downloads}
+        bind: *existing-directory
     ports:
       - "127.0.0.1:8080:8080"
     networks: [media]
@@ -162,12 +183,4 @@ services:
       retries: 3
 
 networks:
-  # Services are protected by publishing only explicitly required ports; these
-  # networks must retain outbound access for Telegram/Gemini, indexers, and the
-  # Gluetun tunnel.
-  app: {}
   media: {}
-
-volumes:
-  postgres_data:
-  redis_data:

@@ -6,7 +6,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-COPY . .
+COPY pyproject.toml README.md ./
+COPY app ./app
 RUN pip install --no-cache-dir .
 
 EXPOSE 8000

@@ -14,7 +14,7 @@ def load_history(db: Session, chat_id: int) -> list[tuple[str, str]]:
     return [(message.role, message.content) for message in reversed(messages)]
 
 
-def add_message(db: Session, chat_id: int, role: str, content: str) -> None:
+def add_message(db: Session, chat_id: int, role: str, content: str, *, commit: bool = True) -> None:
     db.add(ChatMessage(chat_id=chat_id, role=role, content=content))
     db.flush()
     ids_to_delete = db.scalars(
@@ -25,4 +25,5 @@ def add_message(db: Session, chat_id: int, role: str, content: str) -> None:
     ).all()
     if ids_to_delete:
         db.execute(delete(ChatMessage).where(ChatMessage.id.in_(ids_to_delete)))
-    db.commit()
+    if commit:
+        db.commit()
