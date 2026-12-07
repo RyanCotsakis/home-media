@@ -127,6 +127,16 @@ Required deployment values include:
 
 ### 4. Start services
 
+On a Linux desktop, run this from the repository root to start the stack and
+open Jellyfin in your default browser once it responds. The script uses `curl`
+to check Jellyfin and `xdg-open` to launch the browser.
+
+```bash
+./infra/docker/start.sh
+```
+
+To start and inspect the stack manually, run these commands from `infra/docker`:
+
 ```bash
 docker compose --env-file .env --profile media up -d --build
 docker compose --env-file .env --profile media ps

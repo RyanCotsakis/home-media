@@ -83,24 +83,26 @@ def configure_download_path(env: dict[str, str], path: str, apply: bool) -> str:
     base = "http://127.0.0.1:8080"
     opener = build_opener(HTTPCookieProcessor(CookieJar()))
 
-    def request(endpoint: str, fields: dict[str, str] | None = None) -> bytes:
+    def request(endpoint: str, fields: dict[str, str] | None = None) -> tuple[int, bytes]:
         data = urlencode(fields).encode() if fields is not None else None
         try:
             with opener.open(
                 Request(f"{base}/api/v2/{endpoint}", data=data, headers={"Referer": base}),
                 timeout=20,
             ) as response:
-                return response.read()
+                return response.status, response.read()
         except HTTPError as exc:
             raise RuntimeError(f"qBittorrent {endpoint} failed with HTTP {exc.code}") from exc
 
-    if request("auth/login", {
+    status, body = request("auth/login", {
         "username": require(env, "QBITTORRENT_USERNAME"),
         "password": require(env, "QBITTORRENT_PASSWORD"),
-    }).strip() != b"Ok.":
+    })
+    if status != 204 and body.strip() != b"Ok.":
         raise RuntimeError("qBittorrent rejected the Web UI credentials")
 
-    categories = json.loads(request("torrents/categories"))
+    _, body = request("torrents/categories")
+    categories = json.loads(body)
     download_root = PurePosixPath(path)
     for category in ("movies", "tv"):
         save_path = categories.get(category, {}).get("savePath")
@@ -111,7 +113,8 @@ def configure_download_path(env: dict[str, str], path: str, apply: bool) -> str:
             ):
                 raise RuntimeError(f"Set the qBittorrent {category} category save path under {path}")
 
-    preferences = json.loads(request("app/preferences"))
+    _, body = request("app/preferences")
+    preferences = json.loads(body)
     desired = {"save_path": path, "temp_path": f"{path}/incomplete"}
     updates = {
         name: value for name, value in desired.items()
@@ -119,7 +122,8 @@ def configure_download_path(env: dict[str, str], path: str, apply: bool) -> str:
     }
     if updates and apply:
         request("app/setPreferences", {"json": json.dumps(updates)})
-        configured = json.loads(request("app/preferences"))
+        _, body = request("app/preferences")
+        configured = json.loads(body)
         if any(str(configured.get(name, "")).rstrip("/") != value for name, value in updates.items()):
             raise RuntimeError("qBittorrent did not save the configured download paths")
     elif updates:

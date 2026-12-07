@@ -32,7 +32,7 @@ def test_refresh_library_uses_server_side_token(monkeypatch) -> None:
     assert refresh_library() is True
 
     assert captured["url"] == "http://jellyfin:8096/Library/Refresh"
-    assert captured["headers"] == {"X-Emby-Token": "secret"}
+    assert captured["headers"] == {"Authorization": 'MediaBrowser Token="secret"'}
 
 
 def test_refresh_library_does_not_block_on_stale_key(monkeypatch) -> None:

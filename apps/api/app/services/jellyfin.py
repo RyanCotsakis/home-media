@@ -8,13 +8,19 @@ from app.config import settings
 logger = logging.getLogger(__name__)
 
 
+def jellyfin_auth_headers() -> dict[str, str]:
+    if not settings.jellyfin_api_key:
+        return {}
+    return {"Authorization": f'MediaBrowser Token="{settings.jellyfin_api_key}"'}
+
+
 def refresh_library() -> bool:
     """Ask Jellyfin to discover newly imported files when it is configured."""
     if not settings.jellyfin_api_key:
         return False
     response = httpx.post(
         f"{settings.jellyfin_url.rstrip('/')}/Library/Refresh",
-        headers={"X-Emby-Token": settings.jellyfin_api_key},
+        headers=jellyfin_auth_headers(),
         timeout=10,
     )
     if response.status_code in {401, 403}:

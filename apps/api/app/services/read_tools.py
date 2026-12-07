@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 
 from app.config import settings
 from app.models import MediaRequest
+from app.services.jellyfin import jellyfin_auth_headers
 
 
 class ReadToolError(ValueError):
@@ -131,8 +132,7 @@ def service_status(service: str) -> ToolResult:
             raw = info.json()
             return ToolResult("service", {"service": service, "connection_status": raw.get("connection_status"), "dl_info_speed": raw.get("dl_info_speed"), "free_space_on_disk": raw.get("free_space_on_disk")})
     if service == "jellyfin":
-        headers = {"X-Emby-Token": settings.jellyfin_api_key} if settings.jellyfin_api_key else {}
-        response = httpx.get(f"{settings.jellyfin_url.rstrip('/')}/Items", headers=headers, params={"Recursive": "true", "Limit": 0}, timeout=8)
+        response = httpx.get(f"{settings.jellyfin_url.rstrip('/')}/Items", headers=jellyfin_auth_headers(), params={"Recursive": "true", "Limit": 0}, timeout=8)
         response.raise_for_status()
         raw = response.json()
         return ToolResult("service", {"service": service, "library_items": raw.get("TotalRecordCount"), "status": "ok"})
