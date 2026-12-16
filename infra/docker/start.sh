@@ -3,12 +3,24 @@ set -euo pipefail
 
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
 
+if (( $# > 1 )) || [[ $# -eq 1 && $1 != --stop ]]; then
+    printf 'Usage: %s [--stop]\n' "$0" >&2
+    exit 2
+fi
+
 if [[ ! -f .env ]]; then
     printf 'Missing %s/.env. Configure it using the README.\n' "$PWD" >&2
     exit 1
 fi
 
 compose=(docker compose --env-file .env -f docker-compose.yml --profile media)
+if [[ ${1:-} == --stop ]]; then
+    "${compose[@]}" down
+    nordvpn set meshnet off
+    exit 0
+fi
+
+nordvpn set meshnet on
 "${compose[@]}" up -d --build
 
 address="$("${compose[@]}" port jellyfin 8096)"

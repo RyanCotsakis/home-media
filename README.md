@@ -127,12 +127,19 @@ Required deployment values include:
 
 ### 4. Start services
 
-On a Linux desktop, run this from the repository root to start the stack and
-open Jellyfin in your default browser once it responds. The script uses `curl`
-to check Jellyfin and `xdg-open` to launch the browser.
+On a Linux desktop with the NordVPN CLI installed and signed in, run this from
+the repository root. The script enables Meshnet, starts the stack, and opens
+Jellyfin in your default browser once it responds. It uses `curl` to check
+Jellyfin and `xdg-open` to launch the browser.
 
 ```bash
 ./infra/docker/start.sh
+```
+
+To bring the stack down and then turn off Meshnet, run:
+
+```bash
+./infra/docker/start.sh --stop
 ```
 
 To start and inspect the stack manually, run these commands from `infra/docker`:
