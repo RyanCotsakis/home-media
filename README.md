@@ -128,9 +128,10 @@ Required deployment values include:
 ### 4. Start services
 
 On a Linux desktop with the NordVPN CLI installed and signed in, run this from
-the repository root. The script enables Meshnet, starts the stack, and opens
-Jellyfin in your default browser once it responds. It uses `curl` to check
-Jellyfin and `xdg-open` to launch the browser.
+the repository root. The script starts Docker Engine or Docker Desktop if
+needed and waits for Docker before enabling Meshnet and starting the stack.
+Starting the system Docker Engine service may prompt for `sudo` credentials.
+The script uses `curl` to check Jellyfin and `xdg-open` to open it once it responds.
 
 ```bash
 ./infra/docker/start.sh
